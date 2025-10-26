@@ -1,0 +1,81 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Optical Receiver</title>
+<style>body{font-family:monospace;background:#111;color:#0f0} #out{white-space:pre-wrap}</style></head>
+<body>
+<h3>Optical Receiver</h3>
+<button id=start>Start Camera</button>
+<div id=status>idle</div>
+<pre id=out></pre>
+<script>
+const out = document.getElementById('out');
+const status = document.getElementById('status');
+let ms=0;
+document.getElementById('start').onclick = async () => {
+  const s = await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment",width:640,height:480}});
+  const v = document.createElement('video');
+  v.srcObject = s; v.play();
+  const c = document.createElement('canvas');
+  c.width=320; c.height=240;
+  const ctx = c.getContext('2d');
+  status.innerText='sampling...';
+  // sample brightness and look for preamble pattern 0xAA bytes (10101010)
+  const samples=[];
+  setInterval(()=>{
+    try{
+      ctx.drawImage(v,0,0,c.width,c.height);
+      const data = ctx.getImageData(0,0,c.width,c.height).data;
+      let sum=0;
+      for(let i=0;i<data.length;i+=4) sum += (0.2126*data[i] + 0.7152*data[i+1] + 0.0722*data[i+2]);
+      const avg = sum/(data.length/4);
+      samples.push(avg);
+      if(samples.length>8000) samples.splice(0, samples.length-8000);
+      processBuffer();
+    }catch(e){ console.error(e); }
+  },8); // ~125 Hz sampling (tune)
+};
+
+function processBuffer(){
+  // crude edge detector to turn brightness samples into bits
+  // compute differences and threshold
+  if(window.processing) return; window.processing=true;
+  const s = window.samples = window.samples || [];
+  // use global samples set in closure
+  const samplesArr = [];
+  try { // copy from outer 'samples' variable via closure hack
+    // ugly: read samples defined in start interval (we used outer var). Use window.samples as alias.
+  }finally{}
+  // Instead read from the live samples by grabbing from the closure via eval (quick hack)
+  try {
+    const raw = eval('samples') || [];
+    if(raw.length < 200) { window.processing=false; return; }
+    // downsample to bit windows (window length approx 12ms/8ms * sample rate) -> use simple method: compute slope peaks
+    const diffs = raw.map((v,i)=> i ? (raw[i]-raw[i-1]) : 0);
+    // find large positive/negative swings
+    const th = (Math.max(...raw)-Math.min(...raw))*0.35;
+    const bits = [];
+    for(let i=0;i<raw.length;i+=3){ // coarse
+      const v = raw[i];
+      bits.push(v > ( (Math.max(...raw)+Math.min(...raw))/2 ) ? 1:0);
+    }
+    const bitStr = bits.join('');
+    if(bitStr.includes('10101010')){ // sees preamble heuristically
+      document.getElementById('status').innerText='preamble detected';
+      // try to extract ascii from bits by 8-bit chunks after the last preamble
+      const idx = bitStr.lastIndexOf('10101010');
+      const dataBits = bitStr.slice(idx+8);
+      let bytes=[];
+      for(let i=0;i+8<=dataBits.length;i+=8){
+        const b = dataBits.slice(i,i+8);
+        bytes.push(parseInt(b,2));
+      }
+      // convert bytes to text (naive)
+      const text = String.fromCharCode(...bytes.slice(0,32).filter(x=>x>0 && x<127));
+      if(text.length) out.innerText = 'decoded: '+text;
+    }
+  }catch(e){ console.error(e) }
+  window.processing=false;
+}
+</script>
+</body>
+</html>
